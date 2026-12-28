@@ -1,141 +1,100 @@
-name: Crystal CI
+name: CI
 
 on:
-  pull_request:
-    branches:
-      - master
-
   push:
-    branches:
-      - master
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-        crystal: [latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: crystal-lang/install-crystal@v1
-        with:
-          crystal: ${{ matrix.crystal }}
-      - uses: actions/cache@v6
-        with:
-          path: |
-            lib
-            ~/.cache/shards
-          key: ${{ runner.os }}-crystal-${{ matrix.crystal }}-shards-${{ hashFiles('shard.yml') }}
-          restore-keys: |
-            ${{ runner.os }}-crystal-${{ matrix.crystal }}-shards-
-      - run: shards install
-      - run: crystal tool format --check
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Run specs (Single-Threaded)
-        run: crystal spec --error-trace --verbose
-
-      - name: Run specs (Multi-Threaded)
-        run: crystal spec -Dpreview_mt -Dexecution_context --error-trace --verbose
-
-  coverage:
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - uses: crystal-lang/install-crystal@v1
-        with:
-          crystal: latest
-
-      - name: Install kcov
+      - name: Ensure OpenSSL headers and CLI are installed
         run: |
-          sudo apt-get update
-          sudo apt-get install -y kcov
+          if ! command -v openssl >/dev/null 2>&1 || [ ! -f /usr/include/openssl/ssl.h ]; then
+            sudo apt-get update
+            sudo apt-get install -y openssl libssl-dev
+          fi
 
-      - uses: actions/cache@v6
-        with:
-          path: |
-            lib
-            ~/.cache/shards
-          key: ubuntu-22.04-crystal-latest-shards-${{ hashFiles('shard.yml') }}
-
-      - run: shards install
-
-      - name: Build specs binary
+      - name: Install Avant
         run: |
-          echo 'require "./spec/**"' > all_specs.cr
-          mkdir -p bin coverage
-          crystal build all_specs.cr -o bin/all_specs --debug
+          mkdir -p "$HOME/.avant"
+          curl -fsSL https://github.com/avant-lang/avant/releases/latest/download/avant-linux-x86_64.tar.gz \
+            | tar -xz -C "$HOME/.avant" --strip-components=1
+          echo "$HOME/.avant" >> "$GITHUB_PATH"
 
-      - name: Run kcov
+      - name: Fetch dependencies
+        run: avant fetch
+
+      - name: Format check
+        run: avant format --check alumna_smtp.av alumna_smtp/ tests/
+
+      - name: Unit tests with coverage
         run: |
-          kcov --clean --include-path=$(pwd)/src ./coverage ./bin/all_specs
+          avant test --coverage --coverage-full-lines --junit junit-unit.xml tests/test_unit.av
+          cp coverage/lcov.info coverage/unit.lcov
 
-      - name: Generate unreachable report
+      - name: Top-down integration tests with coverage
         run: |
-          crystal tool unreachable --format=codecov --no-color --exclude spec all_specs.cr > ./coverage/unreachable.codecov.json
+          avant test --coverage --coverage-full-lines --junit junit-integration.xml tests/test_integration.av
+          cp coverage/lcov.info coverage/integration.lcov
 
-      - name: Generate macro coverage
-        run: |
-          crystal tool macro_code_coverage --format=codecov --no-color all_specs.cr > ./coverage/macro_coverage.root.codecov.json
+      - name: Mutation tests
+        run: avant test --mutate --jobs 4 --mutate-filter alumna_smtp --mutate-min 90 tests/test_unit.av tests/test_integration.av
 
-      - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v7
+      - name: Upload unit coverage to Codecov (soft)
+        if: always() && hashFiles('coverage/unit.lcov') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          slug: alumna/smtp
-          files: ./coverage/**/cobertura.xml,./coverage/**/cov.xml,./coverage/unreachable.codecov.json,./coverage/macro_coverage.*.codecov.json
-          flags: unittests
-          fail_ci_if_error: true
-          verbose: true
-
-      - name: Run specs and generate JUnit XML for Test Analytics
-        run: |
-          mkdir -p junit
-          crystal spec --junit_output ./junit --error-trace
-
-      - name: Upload test results to Codecov (Test Analytics)
-        if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@v7
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          slug: alumna/smtp
-          report_type: test_results
-          files: ./junit/output.xml
-          flags: unittests
+          files: coverage/unit.lcov
+          flags: unit
           fail_ci_if_error: false
-          verbose: true
+          disable_search: true
 
-      # Last, so Codecov gets the reports also when this check fails.
-      - name: Require 100% line coverage on src
-        run: |
-          python3 - << 'PY'
-          import glob
-          import sys
-          import xml.etree.ElementTree as ET
+      - name: Upload integration coverage to Codecov (soft)
+        if: always() && hashFiles('coverage/integration.lcov') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage/integration.lcov
+          flags: integration
+          fail_ci_if_error: false
+          disable_search: true
 
-          paths = glob.glob("coverage/**/cobertura.xml", recursive=True)
-          if not paths:
-              sys.exit("cobertura.xml not found")
-          failed = False
-          for path in paths:
-              root = ET.parse(path).getroot()
-              rate = float(root.attrib.get("line-rate", "0"))
-              print(f"{path} line-rate={rate}")
-              if rate < 1.0:
-                  failed = True
-          sys.exit(1 if failed else 0)
-          PY
+      - name: Upload unit test analytics to Codecov (soft)
+        if: always() && hashFiles('junit-unit.xml') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: junit-unit.xml
+          flags: unit
+          report_type: test_results
+          fail_ci_if_error: false
+          disable_search: true
+
+      - name: Upload integration test analytics to Codecov (soft)
+        if: always() && hashFiles('junit-integration.xml') != ''
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: junit-integration.xml
+          flags: integration
+          report_type: test_results
+          fail_ci_if_error: false
+          disable_search: true

@@ -1,0 +1,192 @@
+// End-to-end integration test sending an Alumna Mail via SmtpMailer.to_mailer()
+// over real TCP + STARTTLS to an in-process scripted SMTP server.
+
+import alumna.mail { Mail, MailError }
+import alumna_smtp { Email, SmtpMailer, TlsMode, build, from_env, send_with }
+import std.process
+import std.sync
+import std.testing
+import std.tls
+
+fn read_line(conn: tls.Conn, buf: Buf): String? {
+  while true {
+    sz = buf.size
+    view = buf.to_bytes()
+    for i in 0..sz {
+      if view[i] == 10 {
+        end_idx = if i > 0 && view[i - 1] == 13 { i - 1 } else { i }
+        line = view.slice(0, end_idx).to_s()
+        buf.consume(i + 1)
+        return line
+      }
+    }
+    got = conn.read_into(buf, 4096) else _ { return nil }
+    if got == 0 { return nil }
+  }
+  nil
+}
+
+fn serve_one(srv_pem: String, srv_key: String, port_ch: sync.Channel(Int)): String {
+  listener = tls.listen(0, srv_pem, srv_key, host: "127.0.0.1") else _ {
+    _ = port_ch.send(0)
+    return ""
+  }
+  defer { listener.close() }
+  _ = port_ch.send(listener.port())
+
+  conn = listener.accept_plain() else _ { return "" }
+  defer { conn.close() }
+
+  is_tls = false
+  rbuf = Buf.new(512)
+  data_buf = Buf.new(512)
+  _ = conn.write_str("220 test.local ESMTP\r\n")
+  while true {
+    line = read_line(conn, rbuf) ?? break
+    if line.starts_with("EHLO ") {
+      if !is_tls {
+        _ = conn.write_str("250-test.local\r\n250 STARTTLS\r\n")
+      } else {
+        _ = conn.write_str("250-test.local\r\n250 AUTH PLAIN\r\n")
+      }
+    } else if line == "STARTTLS" {
+      _ = conn.write_str("220 ready\r\n")
+      listener.upgrade_starttls(conn) else _ { break }
+      is_tls = true
+    } else if line.starts_with("AUTH PLAIN ") {
+      _ = conn.write_str("235 ok\r\n")
+    } else if line.starts_with("MAIL ") || line.starts_with("RCPT ") {
+      _ = conn.write_str("250 ok\r\n")
+    } else if line == "DATA" {
+      _ = conn.write_str("354 go\r\n")
+      while true {
+        dl = read_line(conn, rbuf) ?? break
+        if dl == "." { break }
+        data_buf.push_str(dl)
+        data_buf.push_str("\r\n")
+      }
+      _ = conn.write_str("250 queued\r\n")
+    } else if line == "QUIT" {
+      _ = conn.write_str("221 bye\r\n")
+      break
+    }
+  }
+  data_buf.to_s()
+}
+
+fn main: Int {
+  t = testing.Test.new()
+  dir = "/tmp/alumna-smtp-int-${process.pid()}"
+  defer { _ = process.run("rm", ["-rf", dir]) }
+
+  script = "set -e\n" +
+  "mkdir -p ${dir}\n" +
+  "openssl req -x509 -newkey rsa:2048 -nodes -keyout ${dir}/ca.key -out ${dir}/ca.pem -days 1 -subj '/CN=AlumnaSmtpCA' 2>/dev/null\n" +
+  "openssl req -newkey rsa:2048 -nodes -keyout ${dir}/srv.key -out ${dir}/srv.csr -subj '/CN=localhost' 2>/dev/null\n" +
+  "printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\\n' > ${dir}/ext.cnf\n" +
+  "openssl x509 -req -in ${dir}/srv.csr -CA ${dir}/ca.pem -CAkey ${dir}/ca.key -CAcreateserial -out ${dir}/srv.pem -days 1 -extfile ${dir}/ext.cnf 2>/dev/null\n"
+  code = process.run("sh", ["-c", script]) else _ { panic("openssl") }
+  t.check_eq(code, 0, "certs generated")
+
+  t.test("SmtpMailer.to_mailer() and SmtpMailer.send() deliver over STARTTLS", () {
+    ch = sync.Channel(Int).new(1)
+    srv_pem = "${dir}/srv.pem"
+    srv_key = "${dir}/srv.key"
+    ca_pem = "${dir}/ca.pem"
+    srv = spawn { serve_one(srv_pem, srv_key, ch) }
+    port = ch.recv(5000) ?? 0
+    t.check(port > 0, "server bound")
+
+    sm = build(
+      "127.0.0.1",
+      port: port,
+      tls: TlsMode.starttls,
+      username: "svc",
+      password: "pw",
+      helo_name: "app.local",
+      ca_file: ca_pem
+    ) else e { panic(e.message()) }
+    t.check_eq(sm.host(), "127.0.0.1", "host getter")
+    t.check_eq(sm.port(), port, "port getter")
+    t.check(sm.tls() == TlsMode.starttls, "tls getter")
+    t.check_eq(sm.helo_name(), "app.local", "helo_name getter")
+
+    mailer = sm.to_mailer()
+    mail = Mail.build(
+      "Alumna <noreply@example.com>",
+      "user@example.com",
+      "Verify email",
+      "Click here",
+      html: "<p>Click here</p>",
+      reply_to: "help@example.com"
+    ) else e { panic(e.message()) }
+
+    res = mailer.send(mail)
+    t.check(switch res { case MailError { false } else { true } }, "Alumna Mailer.send succeeded over STARTTLS")
+    body = switch srv.join() { case s: String { s } else { "" } }
+    t.check(body.contains("Subject: Verify email\r\n"), "Subject delivered")
+    t.check(body.contains("Reply-To: help@example.com\r\n"), "Reply-To delivered")
+    t.check(body.contains("multipart/alternative"), "HTML multipart delivered")
+
+    // Direct SmtpMailer.send against closed port returns MailError
+    res_err = sm.send(mail)
+    t.check(switch res_err { case MailError { true } else { false } }, "closed server returns MailError")
+
+    // Top-down delivery via from_env + SmtpMailer.send
+    ch2 = sync.Channel(Int).new(1)
+    srv2 = spawn { serve_one(srv_pem, srv_key, ch2) }
+    port2 = ch2.recv(5000) ?? 0
+    process.env_set("ALUMNA_SMTP_INT_HOST", "127.0.0.1")
+    process.env_set("ALUMNA_SMTP_INT_PORT", "${port2}")
+    process.env_set("ALUMNA_SMTP_INT_TLS", "starttls")
+    process.env_set("ALUMNA_SMTP_INT_USER", "svc")
+    process.env_set("ALUMNA_SMTP_INT_PASS", "pw")
+    defer {
+      process.env_unset("ALUMNA_SMTP_INT_HOST")
+      process.env_unset("ALUMNA_SMTP_INT_PORT")
+      process.env_unset("ALUMNA_SMTP_INT_TLS")
+      process.env_unset("ALUMNA_SMTP_INT_USER")
+      process.env_unset("ALUMNA_SMTP_INT_PASS")
+    }
+    sm_env = from_env(prefix: "ALUMNA_SMTP_INT_", ca_file: ca_pem) else e { panic(e.message()) }
+    res2 = sm_env.send(mail)
+    t.check(switch res2 { case MailError { false } else { true } }, "from_env SmtpMailer.send succeeded over STARTTLS")
+    body2 = switch srv2.join() { case s: String { s } else { "" } }
+    t.check(body2.contains("Subject: Verify email\r\n"), "from_env Subject delivered")
+
+    // Top-down delivery via from_lookup + facade send_with
+    ch3 = sync.Channel(Int).new(1)
+    srv3 = spawn { serve_one(srv_pem, srv_key, ch3) }
+    port3 = ch3.recv(5000) ?? 0
+    env_map = [
+      "LKP_HOST": "127.0.0.1",
+      "LKP_PORT": "${port3}",
+      "LKP_TLS": "starttls",
+      "LKP_USER": "svc",
+      "LKP_PASS": "pw"
+    ]
+    sm_lkp = SmtpMailer.from_lookup((k: String) { env_map[k] }, prefix: "LKP_", ca_file: ca_pem) else e { panic(e.message()) }
+    res3 = sm_lkp.send(mail)
+    t.check(switch res3 { case MailError { false } else { true } }, "from_lookup SmtpMailer.send succeeded over STARTTLS")
+    _ = srv3.join()
+
+    // Error paths end-to-end (bad config + invalid NUL Mail.from + send_with)
+    t.check(switch build("") { case MailError { true } else { false } }, "invalid build returns MailError")
+    t.check(switch from_env(prefix: "ALUMNA_SMTP_INT_MISSING_") { case MailError { true } else { false } }, "missing env returns MailError")
+    bad_map = ["LKP_HOST": "127.0.0.1", "LKP_TLS": "bogus"]
+    t.check(switch SmtpMailer.from_lookup((k: String) { bad_map[k] }, prefix: "LKP_") { case MailError { true } else { false } }, "invalid lookup returns MailError")
+    nb = Buf.new(4)
+    nb.push_str("a")
+    nb.push_byte(0)
+    nb.push_str("@b")
+    nul_mail = Mail.build(nb.to_s(), "u@example.com", "s", "t") else e { panic(e.message()) }
+    nul_res = send_with(nul_mail, (e: Email) {
+      _ = e
+      nil
+    })
+    t.check(switch nul_res { case MailError { true } else { false } }, "send_with maps NUL MailError")
+    nil
+  })
+
+  t.finish()
+}
