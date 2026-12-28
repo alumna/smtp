@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 - 2026-12-28
+
+### Fixed
+
+- Updated `avant-lang/smtp` dependency to `v0.1.1` so applications importing both `alumna` (including `alumna.testing` / `Service` / `PeriodicJob`) and `alumna-smtp` compile cleanly across `spawn` boundaries.
+
 ## 0.2.0 - 2026-12-26
 
 ### Changed

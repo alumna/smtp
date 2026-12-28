@@ -1,10 +1,12 @@
+import alumna.app { App }
 import alumna.mail { Mail, MailError }
+import alumna.testing { AppClient }
 import alumna_smtp { Email, SmtpError, SmtpMailer, TlsMode, build, from_env, send_with }
 import std.process
 import std.testing
 
 fn main: Int {
-  t = testing.Test.new()
+  t = std.testing.Test.new()
 
   t.test("SmtpMailer.build, from_env, from_lookup, and facade helpers", () {
     m = build("smtp.example.com", port: 587, tls: TlsMode.starttls, username: "u", password: "p", helo_name: "app.local") else e { panic(e.message()) }
@@ -112,6 +114,12 @@ fn main: Int {
     m_unit = build("127.0.0.1", port: 1, tls: TlsMode.none, connect_timeout_ms: 50) else e { panic(e.message()) }
     t.check(switch m_unit.send(nul_mail) { case e: MailError { e.message().contains("NUL") } else { false } }, "SmtpMailer.send validates and maps MailError")
     t.check(switch m_unit.to_mailer().send(nul_mail) { case e: MailError { e.message().contains("NUL") } else { false } }, "SmtpMailer.to_mailer().send validates and maps MailError")
+
+    // Regression: alumna.testing (which spawns Service closures) compiles cleanly alongside alumna_smtp
+    app = App.new()
+    _ = app.memory("/ping")
+    compiled = app.compile() else e { panic(e.message()) }
+    t.check_eq(AppClient.new(compiled).get("/ping").status(), 200, "AppClient compiles and runs alongside alumna_smtp")
     nil
   })
 
