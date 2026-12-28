@@ -1,0 +1,147 @@
+// Alumna Mailer adapter backed by avant-smtp.
+
+import alumna.mail { Mail, MailError, Mailer }
+import smtp {
+  Client,
+  Config,
+  Email,
+  SmtpError,
+  TlsMode,
+  default_connect_timeout_ms,
+  default_read_timeout_ms,
+  default_write_timeout_ms
+}
+
+// Converts an Alumna Mail into an avant-smtp Email and delivers it via `deliver`.
+pub fn send_with(mail: Mail, deliver: fn(Email): Void | SmtpError): Void | MailError {
+  email = Email.build(
+    mail.from,
+    mail.to,
+    mail.subject,
+    mail.text,
+    html: mail.html,
+    reply_to: mail.reply_to
+  ) else e {
+    return MailError { msg: e.message() }
+  }
+  deliver(email) else e {
+    return MailError { msg: e.message() }
+  }
+  nil
+}
+
+pub const class SmtpMailer {
+  config: Config
+  client: Client
+
+  pub fn initialize(self.config) {
+    self.client = Client.new(self.config)
+  }
+
+  pub fn host: String { self.config.host }
+  pub fn port: Int { self.config.port }
+  pub fn tls: TlsMode { self.config.tls }
+  pub fn helo_name: String { self.config.helo_name }
+
+  pub fn self.build(
+    host: String,
+    port: Int? = nil,
+    tls: TlsMode = TlsMode.starttls,
+    username: String? = nil,
+    password: String? = nil,
+    helo_name: String = "",
+    ca_file: String = "",
+    client_cert: String = "",
+    client_key: String = "",
+    insecure: Bool = false,
+    connect_timeout_ms: Int = default_connect_timeout_ms,
+    read_timeout_ms: Int = default_read_timeout_ms,
+    write_timeout_ms: Int = default_write_timeout_ms
+  ): SmtpMailer | MailError {
+    cfg = Config.build(
+      host,
+      port: port,
+      tls: tls,
+      username: username,
+      password: password,
+      helo_name: helo_name,
+      ca_file: ca_file,
+      client_cert: client_cert,
+      client_key: client_key,
+      insecure: insecure,
+      connect_timeout_ms: connect_timeout_ms,
+      read_timeout_ms: read_timeout_ms,
+      write_timeout_ms: write_timeout_ms
+    ) else e {
+      return MailError { msg: e.message() }
+    }
+    SmtpMailer.new(cfg)
+  }
+
+  pub fn self.from_env(
+    prefix: String = "SMTP_",
+    helo_name: String = "",
+    ca_file: String = "",
+    client_cert: String = "",
+    client_key: String = "",
+    insecure: Bool = false,
+    connect_timeout_ms: Int = default_connect_timeout_ms,
+    read_timeout_ms: Int = default_read_timeout_ms,
+    write_timeout_ms: Int = default_write_timeout_ms
+  ): SmtpMailer | MailError {
+    cfg = Config.from_env(
+      prefix: prefix,
+      helo_name: helo_name,
+      ca_file: ca_file,
+      client_cert: client_cert,
+      client_key: client_key,
+      insecure: insecure,
+      connect_timeout_ms: connect_timeout_ms,
+      read_timeout_ms: read_timeout_ms,
+      write_timeout_ms: write_timeout_ms
+    ) else e {
+      return MailError { msg: e.message() }
+    }
+    SmtpMailer.new(cfg)
+  }
+
+  pub fn self.from_lookup(
+    lookup: fn(String): String?,
+    prefix: String = "SMTP_",
+    helo_name: String = "",
+    ca_file: String = "",
+    client_cert: String = "",
+    client_key: String = "",
+    insecure: Bool = false,
+    connect_timeout_ms: Int = default_connect_timeout_ms,
+    read_timeout_ms: Int = default_read_timeout_ms,
+    write_timeout_ms: Int = default_write_timeout_ms
+  ): SmtpMailer | MailError {
+    cfg = Config.from_lookup(
+      lookup,
+      prefix: prefix,
+      helo_name: helo_name,
+      ca_file: ca_file,
+      client_cert: client_cert,
+      client_key: client_key,
+      insecure: insecure,
+      connect_timeout_ms: connect_timeout_ms,
+      read_timeout_ms: read_timeout_ms,
+      write_timeout_ms: write_timeout_ms
+    ) else e {
+      return MailError { msg: e.message() }
+    }
+    SmtpMailer.new(cfg)
+  }
+
+  pub fn send(mail: Mail): Void | MailError {
+    c = self.client
+    send_with(mail, (email: Email) { c.send(email) })
+  }
+
+  // Adapts this SmtpMailer into an Alumna Mailer handle.
+  pub fn to_mailer: Mailer {
+    c = self.client
+    Mailer.new((mail: Mail) { send_with(mail, (email: Email) { c.send(email) }) })
+  }
+}

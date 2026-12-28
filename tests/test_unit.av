@@ -1,0 +1,119 @@
+import alumna.mail { Mail, MailError }
+import alumna_smtp { Email, SmtpError, SmtpMailer, TlsMode, build, from_env, send_with }
+import std.process
+import std.testing
+
+fn main: Int {
+  t = testing.Test.new()
+
+  t.test("SmtpMailer.build, from_env, from_lookup, and facade helpers", () {
+    m = build("smtp.example.com", port: 587, tls: TlsMode.starttls, username: "u", password: "p", helo_name: "app.local") else e { panic(e.message()) }
+    t.check_eq(m.host(), "smtp.example.com", "build host")
+    t.check_eq(m.port(), 587, "build port")
+    t.check(m.tls() == TlsMode.starttls, "build tls")
+    t.check_eq(m.helo_name(), "app.local", "build helo_name")
+
+    t.check(switch build("") { case MailError { true } else { false } }, "empty host -> MailError")
+    t.check(switch from_env(prefix: "ALUMNA_SMTP_MISSING_") { case e: MailError { e.message().contains("HOST") } else { false } }, "missing HOST -> MailError")
+
+    process.env_set("ALUMNA_SMTP_OK_HOST", "127.0.0.1")
+    process.env_set("ALUMNA_SMTP_OK_PORT", "1025")
+    process.env_set("ALUMNA_SMTP_OK_TLS", "none")
+    defer {
+      process.env_unset("ALUMNA_SMTP_OK_HOST")
+      process.env_unset("ALUMNA_SMTP_OK_PORT")
+      process.env_unset("ALUMNA_SMTP_OK_TLS")
+    }
+    m_env = from_env(prefix: "ALUMNA_SMTP_OK_") else e { panic(e.message()) }
+    t.check_eq(m_env.host(), "127.0.0.1", "from_env host")
+    t.check_eq(m_env.port(), 1025, "from_env port")
+    t.check(m_env.tls() == TlsMode.none, "from_env tls")
+
+    env = ["VDB_SMTP_HOST": "127.0.0.1", "VDB_SMTP_PORT": "1125", "VDB_SMTP_TLS": "none"]
+    m2 = SmtpMailer.from_lookup((k: String) { env[k] }, prefix: "VDB_SMTP_") else e { panic(e.message()) }
+    t.check_eq(m2.host(), "127.0.0.1", "from_lookup host")
+    t.check_eq(m2.port(), 1125, "from_lookup port")
+    t.check(m2.tls() == TlsMode.none, "from_lookup tls none")
+
+    bad_env = ["VDB_SMTP_HOST": "127.0.0.1", "VDB_SMTP_TLS": "invalid"]
+    t.check(switch SmtpMailer.from_lookup((k: String) { bad_env[k] }, prefix: "VDB_SMTP_") { case MailError { true } else { false } }, "invalid tls -> MailError")
+    nil
+  })
+
+  t.test("send_with maps Alumna Mail to avant-smtp Email and wraps SmtpError into MailError", () {
+    mail = Mail.build(
+      "App <noreply@example.com>",
+      ["a@example.com", "b@example.com"],
+      "Verify",
+      "Open link",
+      html: "<p>Open link</p>",
+      reply_to: "help@example.com"
+    ) else e { panic(e.message()) }
+
+    captured_from = ""
+    captured_to0 = ""
+    captured_to1 = ""
+    captured_to_count = 0
+    captured_subject = ""
+    captured_text = ""
+    captured_html = ""
+    captured_rt = ""
+    res = send_with(mail, (email: Email) {
+      captured_from = email.from
+      captured_to_count = email.to.size
+      captured_to0 = email.to[0]
+      captured_to1 = email.to[1]
+      captured_subject = email.subject
+      captured_text = email.text
+      captured_html = email.html ?? ""
+      captured_rt = email.reply_to ?? ""
+      nil
+    })
+    t.check(switch res { case MailError { false } else { true } }, "send_with succeeds")
+    t.check_eq(captured_from, "App <noreply@example.com>", "from preserved")
+    t.check_eq(captured_to_count, 2, "to recipients count preserved")
+    t.check_eq(captured_to0, "a@example.com", "to[0] preserved")
+    t.check_eq(captured_to1, "b@example.com", "to[1] preserved")
+    t.check_eq(captured_subject, "Verify", "subject preserved")
+    t.check_eq(captured_text, "Open link", "text preserved")
+    t.check_eq(captured_html, "<p>Open link</p>", "html preserved")
+    t.check_eq(captured_rt, "help@example.com", "reply_to preserved")
+
+    // Plain-text only (html: nil, reply_to: nil)
+    plain_mail = Mail.build("a@b.com", "c@d.com", "Subj", "Plain") else e { panic(e.message()) }
+    plain_html_nil = false
+    plain_rt_nil = false
+    _ = send_with(plain_mail, (email: Email) {
+      plain_html_nil = if _ = email.html { false } else { true }
+      plain_rt_nil = if _ = email.reply_to { false } else { true }
+      nil
+    })
+    t.check(plain_html_nil && plain_rt_nil, "nil html and reply_to preserved")
+
+    err_res = send_with(mail, (email: Email) {
+      _ = email
+      SmtpError { msg: "SMTP send failed (550): rejected" }
+    })
+    t.check(switch err_res { case e: MailError { e.message().contains("550") } else { false } }, "SmtpError mapped to MailError")
+
+    // NUL byte in Mail.from (Mail.build only checks CR/LF, avant-smtp rejects NUL too)
+    nb = Buf.new(4)
+    nb.push_str("a")
+    nb.push_byte(0)
+    nb.push_str("@b")
+    nul_mail = Mail.build(nb.to_s(), "x@y.com", "s", "t") else e { panic(e.message()) }
+    nul_res = send_with(nul_mail, (email: Email) {
+      _ = email
+      nil
+    })
+    t.check(switch nul_res { case e: MailError { e.message().contains("NUL") } else { false } }, "NUL in from mapped to MailError")
+
+    // Exercise SmtpMailer.send and SmtpMailer.to_mailer() directly in unit tests
+    m_unit = build("127.0.0.1", port: 1, tls: TlsMode.none, connect_timeout_ms: 50) else e { panic(e.message()) }
+    t.check(switch m_unit.send(nul_mail) { case e: MailError { e.message().contains("NUL") } else { false } }, "SmtpMailer.send validates and maps MailError")
+    t.check(switch m_unit.to_mailer().send(nul_mail) { case e: MailError { e.message().contains("NUL") } else { false } }, "SmtpMailer.to_mailer().send validates and maps MailError")
+    nil
+  })
+
+  t.finish()
+}

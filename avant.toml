@@ -1,0 +1,11 @@
+[package]
+name = "alumna_smtp"
+version = "0.2.0"
+
+[dependencies]
+alumna = { git = "https://github.com/alumna/backend.git", rev = "49833ed1801e69cb98bd9b991a0d628002758e1d" }
+smtp = { git = "https://github.com/avant-lang/smtp.git", rev = "v0.1.0" }
+
+[coverage]
+include = ["."]
+exclude = ["tests", "bench", "deps"]

@@ -1,0 +1,71 @@
+// Single-import facade for the Alumna SMTP Mailer adapter.
+
+pub import alumna_smtp.mailer { SmtpMailer, send_with }
+pub import smtp {
+  Config,
+  ConfigError,
+  Email,
+  SmtpError,
+  TlsMode,
+  default_connect_timeout_ms,
+  default_read_timeout_ms,
+  default_write_timeout_ms
+}
+
+import alumna.mail { MailError }
+
+pub fn build(
+  host: String,
+  port: Int? = nil,
+  tls: TlsMode = TlsMode.starttls,
+  username: String? = nil,
+  password: String? = nil,
+  helo_name: String = "",
+  ca_file: String = "",
+  client_cert: String = "",
+  client_key: String = "",
+  insecure: Bool = false,
+  connect_timeout_ms: Int = default_connect_timeout_ms,
+  read_timeout_ms: Int = default_read_timeout_ms,
+  write_timeout_ms: Int = default_write_timeout_ms
+): SmtpMailer | MailError {
+  SmtpMailer.build(
+    host,
+    port: port,
+    tls: tls,
+    username: username,
+    password: password,
+    helo_name: helo_name,
+    ca_file: ca_file,
+    client_cert: client_cert,
+    client_key: client_key,
+    insecure: insecure,
+    connect_timeout_ms: connect_timeout_ms,
+    read_timeout_ms: read_timeout_ms,
+    write_timeout_ms: write_timeout_ms
+  )
+}
+
+pub fn from_env(
+  prefix: String = "SMTP_",
+  helo_name: String = "",
+  ca_file: String = "",
+  client_cert: String = "",
+  client_key: String = "",
+  insecure: Bool = false,
+  connect_timeout_ms: Int = default_connect_timeout_ms,
+  read_timeout_ms: Int = default_read_timeout_ms,
+  write_timeout_ms: Int = default_write_timeout_ms
+): SmtpMailer | MailError {
+  SmtpMailer.from_env(
+    prefix: prefix,
+    helo_name: helo_name,
+    ca_file: ca_file,
+    client_cert: client_cert,
+    client_key: client_key,
+    insecure: insecure,
+    connect_timeout_ms: connect_timeout_ms,
+    read_timeout_ms: read_timeout_ms,
+    write_timeout_ms: write_timeout_ms
+  )
+}
