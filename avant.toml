@@ -1,9 +1,9 @@
 [package]
 name = "alumna_smtp"
-version = "0.2.1"
+version = "0.2.2"
 
 [dependencies]
-alumna = { git = "https://github.com/alumna/backend.git", rev = "49833ed1801e69cb98bd9b991a0d628002758e1d" }
+alumna = { git = "https://github.com/alumna/backend.git", rev = "9ac9656b8abd22da8f7579d049824512b01f9b47" }
 smtp = { git = "https://github.com/avant-lang/smtp.git", rev = "v0.1.1" }
 
 [coverage]
