@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 - 2026-12-29
+
+### Changed
+
+- Updated `alumna` dependency to `v0.5.0`.
+
 ## 0.2.1 - 2026-12-28
 
 ### Fixed
